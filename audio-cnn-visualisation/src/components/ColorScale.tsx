@@ -1,27 +1,36 @@
+import { PALETTES, type PaletteId } from "~/lib/colors";
+
 const ColorScale = ({
   width = 200,
-  height = 16,
-  min = -1,
-  max = 1,
+  height = 12,
+  palette = "magma",
+  minLabel,
+  maxLabel,
 }: {
   width?: number;
   height?: number;
-  min?: number;
-  max?: number;
+  palette?: PaletteId;
+  minLabel?: string;
+  maxLabel?: string;
 }) => {
+  const meta = PALETTES[palette];
+
   return (
-    <div className="flex items-center gap-3">
-      <span className="text-xs text-stone-500">{min}</span>
+    <div className="flex items-center gap-2.5">
+      <span className="font-mono text-[11px] text-slate-400">
+        {minLabel ?? meta.minLabel}
+      </span>
       <div
-        className="rounded border border-stone-500"
+        className="rounded-full border border-white/15 shadow-inner"
         style={{
           width: `${width}px`,
           height: `${height}px`,
-          background:
-            "linear-gradient(to right, rgb(255, 128, 51), rgb(255, 255, 255), rgb(51,128, 255))",
+          background: meta.gradient,
         }}
       />
-      <span className="text-xs text-stone-500">{max}</span>
+      <span className="font-mono text-[11px] text-slate-400">
+        {maxLabel ?? meta.maxLabel}
+      </span>
     </div>
   );
 };

@@ -1,25 +1,23 @@
 import base64
+from contextlib import asynccontextmanager
 import io
-import modal
+import os
+from pathlib import Path
+
+from fastapi import FastAPI, HTTPException
+from fastapi.middleware.cors import CORSMiddleware
+import librosa
 import numpy as np
-import requests
-import torch.nn as nn
-import torchaudio.transforms as T
-import torch
 from pydantic import BaseModel
 import soundfile as sf
-import librosa
+import torch
+import torch.nn as nn
+import torchaudio.transforms as T
+import uvicorn
 
 from model import AudioCNN
 
-app = modal.App("audio-cnn-inference")
-
-image = (modal.Image.debian_slim()
-         .pip_install_from_requirements("requirements.txt")
-         .apt_install(["libsndfile1"])
-         .add_local_python_source("model"))
-
-model_volume = modal.Volume.from_name("esc-model")
+MODEL_PATH = Path(os.environ.get("MODEL_PATH", "models/best_model.pth"))
 
 
 class AudioProcessor:
@@ -31,18 +29,15 @@ class AudioProcessor:
                 hop_length=512,
                 n_mels=128,
                 f_min=0,
-                f_max=11025
+                f_max=11025,
             ),
-            T.AmplitudeToDB()
+            T.AmplitudeToDB(),
         )
 
     def process_audio_chunk(self, audio_data):
         waveform = torch.from_numpy(audio_data).float()
-
         waveform = waveform.unsqueeze(0)
-
         spectrogram = self.transform(waveform)
-
         return spectrogram.unsqueeze(0)
 
 
@@ -50,53 +45,61 @@ class InferenceRequest(BaseModel):
     audio_data: str
 
 
-@app.cls(image=image, gpu="A10G", volumes={"/models": model_volume}, scaledown_window=15)
-class AudioClassifier:
-    @modal.enter()
-    def load_model(self):
-        print("Loading models on enter")
-        self.device = torch.device(
-            'cuda' if torch.cuda.is_available() else 'cpu')
+def get_device() -> torch.device:
+    if torch.cuda.is_available():
+        return torch.device("cuda")
+    if torch.backends.mps.is_available():
+        return torch.device("mps")
+    return torch.device("cpu")
 
-        checkpoint = torch.load('/models/best_model.pth',
-                                map_location=self.device)
-        self.classes = checkpoint['classes']
+
+class AudioClassifier:
+    def __init__(self, model_path: Path):
+        if not model_path.exists():
+            raise FileNotFoundError(
+                f"Model checkpoint not found at '{model_path}'. "
+                "Train the model (e.g. on Colab) and place best_model.pth there."
+            )
+
+        self.device = get_device()
+        checkpoint = torch.load(model_path, map_location=self.device)
+        self.classes = checkpoint["classes"]
 
         self.model = AudioCNN(num_classes=len(self.classes))
-        self.model.load_state_dict(checkpoint['model_state_dict'])
+        self.model.load_state_dict(checkpoint["model_state_dict"])
         self.model.to(self.device)
         self.model.eval()
 
         self.audio_processor = AudioProcessor()
-        print("Model loaded on enter")
+        print(f"Model loaded from {model_path} on {self.device}")
 
-    @modal.fastapi_endpoint(method="POST")
-    def inference(self, request: InferenceRequest):
-        audio_bytes = base64.b64decode(request.audio_data)
+    def predict(self, audio_b64: str) -> dict:
+        audio_bytes = base64.b64decode(audio_b64)
 
-        audio_data, sample_rate = sf.read(
-            io.BytesIO(audio_bytes), dtype="float32")
+        audio_data, sample_rate = sf.read(io.BytesIO(audio_bytes), dtype="float32")
 
         if audio_data.ndim > 1:
             audio_data = np.mean(audio_data, axis=1)
 
         if sample_rate != 44100:
             audio_data = librosa.resample(
-                y=audio_data, orig_sr=sample_rate, target_sr=44100)
+                y=audio_data, orig_sr=sample_rate, target_sr=44100
+            )
 
         spectrogram = self.audio_processor.process_audio_chunk(audio_data)
         spectrogram = spectrogram.to(self.device)
 
         with torch.no_grad():
-            output, feature_maps = self.model(
-                spectrogram, return_feature_maps=True)
+            output, feature_maps = self.model(spectrogram, return_feature_maps=True)
 
             output = torch.nan_to_num(output)
             probabilities = torch.softmax(output, dim=1)
-            top3_probs, top3_indicies = torch.topk(probabilities[0], 3)
+            top3_probs, top3_indices = torch.topk(probabilities[0], 3)
 
-            predictions = [{"class": self.classes[idx.item()], "confidence": prob.item()}
-                           for prob, idx in zip(top3_probs, top3_indicies)]
+            predictions = [
+                {"class": self.classes[idx.item()], "confidence": prob.item()}
+                for prob, idx in zip(top3_probs, top3_indices)
+            ]
 
             viz_data = {}
             for name, tensor in feature_maps.items():
@@ -107,7 +110,7 @@ class AudioClassifier:
                     clean_array = np.nan_to_num(numpy_array)
                     viz_data[name] = {
                         "shape": list(clean_array.shape),
-                        "values": clean_array.tolist()
+                        "values": clean_array.tolist(),
                     }
 
             spectrogram_np = spectrogram.squeeze(0).squeeze(0).cpu().numpy()
@@ -121,45 +124,57 @@ class AudioClassifier:
             else:
                 waveform_data = audio_data
 
-        response = {
+        return {
             "predictions": predictions,
             "visualization": viz_data,
             "input_spectrogram": {
                 "shape": list(clean_spectrogram.shape),
-                "values": clean_spectrogram.tolist()
+                "values": clean_spectrogram.tolist(),
             },
             "waveform": {
                 "values": waveform_data.tolist(),
                 "sample_rate": waveform_sample_rate,
-                "duration": len(audio_data) / waveform_sample_rate
-            }
+                "duration": len(audio_data) / waveform_sample_rate,
+            },
         }
 
-        return response
+
+classifier: AudioClassifier | None = None
 
 
-@app.local_entrypoint()
-def main():
-    audio_data, sample_rate = sf.read("chirpingbirds.wav")
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    global classifier
+    classifier = AudioClassifier(MODEL_PATH)
+    yield
+    classifier = None
 
-    buffer = io.BytesIO()
-    sf.write(buffer, audio_data, sample_rate, format="WAV")
-    audio_b64 = base64.b64encode(buffer.getvalue()).decode("utf-8")
-    payload = {"audio_data": audio_b64}
 
-    server = AudioClassifier()
-    url = server.inference.get_web_url()
-    response = requests.post(url, json=payload)
-    response.raise_for_status()
+app = FastAPI(title="Audio CNN Inference API", lifespan=lifespan)
 
-    result = response.json()
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
 
-    waveform_info = result.get("waveform", {})
-    if waveform_info:
-        values = waveform_info.get("values", {})
-        print(f"First 10 values: {[round(v, 4) for v in values[:10]]}...")
-        print(f"Duration: {waveform_info.get("duration", 0)}")
 
-    print("Top predictions:")
-    for pred in result.get("predictions", []):
-        print(f"  -{pred["class"]} {pred["confidence"]:0.2%}")
+@app.get("/health")
+def health():
+    return {"status": "ok", "model_loaded": classifier is not None}
+
+
+@app.post("/inference")
+def inference(request: InferenceRequest):
+    if classifier is None:
+        raise HTTPException(status_code=503, detail="Model not loaded")
+    try:
+        return classifier.predict(request.audio_data)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+if __name__ == "__main__":
+    uvicorn.run("main:app", host="0.0.0.0", port=8000, reload=False)
