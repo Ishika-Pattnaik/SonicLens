@@ -1,14 +1,12 @@
 # Audio CNN
 
-
-
-## Features:
+## Features
 
 - 🧠 Deep Audio CNN for sound classification
 - 🧱 ResNet-style architecture with residual blocks
 - 🎼 Mel Spectrogram audio-to-image conversion
 - 🎛️ Data augmentation with Mixup & Time/Frequency Masking
-- ⚡ Serverless GPU inference with Modal
+- ⚡ Local GPU/CPU inference with FastAPI
 - 📊 Interactive Next.js & React dashboard
 - 👁️ Visualization of internal CNN feature maps
 - 📈 Real-time audio classification with confidence scores
@@ -20,66 +18,94 @@
 - 🎨 Modern UI with Tailwind CSS & Shadcn UI
 - ✅ Pydantic data validation for robust API requests
 
-## Setup
+## Prerequisites
 
-Follow these steps to install and set up the project.
+- Python 3.12
+- Node.js 18.18 or newer
+- npm
 
-### Clone the Repository
+## First-time setup
 
-```bash
-git clone https://github.com/Andreaswt/audio-cnn.git
-```
-
-### Install Python
-
-Download and install Python if not already installed. Use the link below for guidance on installation:
-[Python Download](https://www.python.org/downloads/)
-
-Create a virtual environment with **Python 3.12**.
-
-### Backend
-
-Navigate to folder:
+### 1. Clone the repository
 
 ```bash
-cd audio-cnn
+git clone https://github.com/Ishika-Pattnaik/SonicLens.git
+cd SonicLens
 ```
 
-Install dependencies:
+### 2. Create and activate a Python virtual environment
+
+macOS/Linux:
 
 ```bash
-pip install -r requirements.txt
+python3.12 -m venv .venv
+source .venv/bin/activate
 ```
 
-Modal setup:
+Windows (PowerShell):
+
+```powershell
+py -3.12 -m venv .venv
+.venv\Scripts\Activate.ps1
+```
+
+### 3. Install the backend dependencies
 
 ```bash
-modal setup
+python -m pip install --upgrade pip
+python -m pip install -r requirements.txt
 ```
 
-Run on Modal:
+### 4. Train or provide the model
+
+The backend requires `models/best_model.pth`. Train it locally with:
 
 ```bash
-modal run main.py
+python train.py
 ```
 
-Deploy backend:
+Training downloads the ESC-50 dataset and saves checkpoints under `models/`. If you already have a compatible `best_model.pth`, place it in `models/` instead.
+
+### 5. Start the backend
+
+From the repository root:
 
 ```bash
-modal deploy main.py
+python main.py
 ```
 
-### Frontend
+The API runs at `http://localhost:8000`. Verify it in a browser or terminal:
 
-Install dependencies:
+```bash
+curl http://localhost:8000/health
+```
+
+Keep this terminal running. It uses CUDA, Apple Metal (MPS), or CPU automatically when available.
+
+### 6. Install and start the frontend
+
+Open a second terminal in the repository root:
 
 ```bash
 cd audio-cnn-visualisation
-npm i
+npm install
+npm run dev
 ```
 
-Run:
+Open `http://localhost:3000`. The frontend is configured to send inference requests to `http://localhost:8000`.
+
+## Running again
+
+After the first setup, start the backend and frontend from separate terminals:
 
 ```bash
+# Terminal 1, repository root
+source .venv/bin/activate
+python main.py
+```
+
+```bash
+# Terminal 2, repository root
+cd audio-cnn-visualisation
 npm run dev
 ```
